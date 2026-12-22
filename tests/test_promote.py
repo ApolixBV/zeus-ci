@@ -44,8 +44,9 @@ class PromoteTests(Repos):
 
     def test_the_push_is_atomic(self):
         # A hook that rejects the tag must also keep stable from moving.
-        hook = self.remote / 'hooks' / 'pre-receive'
-        hook.write_text('#!/bin/sh\nwhile read old new ref; do case "$ref" in refs/tags/*) exit 1;; esac; done\n')
+        # An update hook judges each ref alone, so only --atomic keeps the accepted branch from moving.
+        hook = self.remote / 'hooks' / 'update'
+        hook.write_text('#!/bin/sh\ncase "$1" in refs/tags/*) exit 1;; esac\n')
         hook.chmod(0o755)
         self.assertRefused('failed with exit status')
         self.assertIsNone(self.remote_ref('refs/heads/stable'))
