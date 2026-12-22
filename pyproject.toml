@@ -1,0 +1,17 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "zeus-ci"
+dynamic = ["version"]
+description = "Shared CI decisions for the Zeus repositories: green, main-red, promote, runner and feedback mechanics."
+readme = "README.md"
+requires-python = ">=3.9"
+dependencies = []
+
+[tool.setuptools.dynamic]
+version = { attr = "zeus_ci.__version__" }
+
+[tool.setuptools.packages.find]
+where = ["src"]

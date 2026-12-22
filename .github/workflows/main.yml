@@ -1,0 +1,163 @@
+name: main
+
+# Run the caller's full suite on a push to its main branch, then settle the result: green moves forward to the
+# exact tested commit on a pass, one main-red issue tracks a failure, and a cancelled, skipped or stale run
+# changes nothing. The caller keeps its trigger, its concurrency group (with cancel-in-progress: false), its test
+# commands and its runner. The caller's job must grant contents: read and issues: write.
+#
+# Two jobs keep the deploy key away from the caller's commands: the suite job holds no secret, and the settle
+# job runs only the verified zeus-ci package.
+
+on:
+  workflow_call:
+    inputs:
+      runs-on:
+        description: 'Runner as JSON text: "ubuntu-latest" or ["self-hosted","mac-local"].'
+        type: string
+        default: '"ubuntu-latest"'
+      suite-command:
+        description: Shell command that runs the full suite; its exit status is the result.
+        type: string
+        required: true
+      setup-command:
+        description: Optional shell command run before the suite, such as installing dependencies.
+        type: string
+        default: ''
+      python-version:
+        description: Python for the suite, installed with uv; empty skips the install.
+        type: string
+        default: '3.12'
+      main-branch:
+        description: The branch whose pushes are settled.
+        type: string
+        default: main
+      green-branch:
+        description: The branch that moves to a commit whose suite passed.
+        type: string
+        default: green
+      settle-runs-on:
+        description: 'Runner of the settle job, which holds the deploy key; empty uses runs-on.'
+        type: string
+        default: ''
+      timeout-minutes:
+        description: Time limit of the suite job.
+        type: number
+        default: 45
+    secrets:
+      GREEN_DEPLOY_KEY:
+        description: Write deploy key of the calling repository, used only to push the green branch.
+        required: true
+
+permissions:
+  contents: read
+
+env:
+  ZEUS_CI_VERSION: '1.0.0'
+
+jobs:
+  suite:
+    if: github.ref == format('refs/heads/{0}', inputs.main-branch)
+    runs-on: ${{ fromJSON(inputs.runs-on) }}
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    permissions:
+      contents: read
+    steps:
+      # The shared Mac runner serves other jobs: keep HOME and temp files inside this one.
+      - name: Job-local environment
+        run: |
+          {
+            echo "HOME=$RUNNER_TEMP"
+            echo "TMPDIR=$RUNNER_TEMP"
+            echo "PYTHONPYCACHEPREFIX=$RUNNER_TEMP/pycache"
+          } >> "$GITHUB_ENV"
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
+        if: inputs.python-version != ''
+        with:
+          python-version: ${{ inputs.python-version }}
+          enable-cache: false
+      # Caller commands reach the shell only through environment variables.
+      - name: Setup
+        if: inputs.setup-command != ''
+        shell: bash
+        env:
+          SETUP_COMMAND: ${{ inputs.setup-command }}
+        run: bash -e -c "$SETUP_COMMAND"
+      - name: Full suite
+        shell: bash
+        env:
+          SUITE_COMMAND: ${{ inputs.suite-command }}
+        run: |
+          set -o pipefail
+          bash -e -c "$SUITE_COMMAND" 2>&1 | tee "$RUNNER_TEMP/suite.log"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: failure()
+        with:
+          name: suite-log
+          path: ${{ runner.temp }}/suite.log
+          if-no-files-found: ignore
+          retention-days: 7
+
+  settle:
+    needs: suite
+    # always() so a failed or cancelled suite is still settled; zeus-ci acts only on success and failure.
+    if: always() && github.ref == format('refs/heads/{0}', inputs.main-branch)
+    runs-on: ${{ fromJSON(inputs.settle-runs-on || inputs.runs-on) }}
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write # open, update and close the main-red issue
+    steps:
+      # The shared Mac runner serves other jobs: keep HOME and temp files inside this one.
+      - name: Job-local environment
+        run: |
+          {
+            echo "HOME=$RUNNER_TEMP"
+            echo "TMPDIR=$RUNNER_TEMP"
+            echo "PYTHONPYCACHEPREFIX=$RUNNER_TEMP/pycache"
+          } >> "$GITHUB_ENV"
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+      - name: Install zeus-ci
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          wheel="zeus_ci-${ZEUS_CI_VERSION}-py3-none-any.whl"
+          dir="$RUNNER_TEMP/zeus-ci-$ZEUS_CI_VERSION"
+          rm -rf "$dir"
+          mkdir -p "$dir"
+          gh release download "v$ZEUS_CI_VERSION" --repo ApolixBV/zeus-ci --dir "$dir" --pattern "$wheel" --pattern SHA256SUMS
+          (cd "$dir" && grep -F "  $wheel" SHA256SUMS | shasum -a 256 -c -)
+          gh attestation verify "$dir/$wheel" --repo ApolixBV/zeus-ci --signer-workflow ApolixBV/zeus-ci/.github/workflows/release.yml --source-ref "refs/tags/v$ZEUS_CI_VERSION"
+          echo "PYTHONPATH=$dir/$wheel" >> "$GITHUB_ENV"
+          (cd "$dir" && PYTHONPATH="$dir/$wheel" python3 -m zeus_ci --version) | grep -Fx "$ZEUS_CI_VERSION"
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        if: needs.suite.result == 'failure'
+        continue-on-error: true
+        with:
+          name: suite-log
+          path: ${{ runner.temp }}
+      - name: Settle the result
+        shell: bash
+        env:
+          GREEN_DEPLOY_KEY: ${{ secrets.GREEN_DEPLOY_KEY }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          SUITE_RESULT: ${{ needs.suite.result }}
+          GREEN_BRANCH: ${{ inputs.green-branch }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          # An empty folder first on sys.path: a file in the caller's checkout cannot stand in for the package.
+          run_dir="$RUNNER_TEMP/zeus-ci-run"
+          rm -rf "$run_dir"
+          mkdir -p "$run_dir"
+          cd "$run_dir"
+          python3 -m zeus_ci --repo "$GITHUB_WORKSPACE" settle --result "$SUITE_RESULT" --sha "$GITHUB_SHA" \
+            --run-url "$RUN_URL" --log "$RUNNER_TEMP/suite.log" --green "$GREEN_BRANCH"

@@ -1,0 +1,34 @@
+name: gate
+
+# The pull request gate the repositories share: a pull request must be raised through no-mistakes. It reads the
+# pull request body and head only. It never checks out or runs pull request code, so it is safe on forks and
+# holds no secret. The caller keeps its own test job, event filters, concurrency and the exemptions below.
+# The check shows as "<caller job> / PR must be raised via no-mistakes". A caller whose branch protection
+# requires another name keeps a local job with that name until the new check can replace it.
+
+on:
+  workflow_call:
+    inputs:
+      runs-on:
+        description: 'Runner as JSON text: "ubuntu-latest" or ["self-hosted","mac-local"].'
+        type: string
+        default: '"ubuntu-latest"'
+      exempt-head-branches:
+        description: Comma-separated head branch patterns that skip the check, such as feedback/zeus-*.
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+  pull-requests: read # The action reads the live body and head SHA; without this it fails closed.
+
+jobs:
+  check:
+    name: PR must be raised via no-mistakes
+    runs-on: ${{ fromJSON(inputs.runs-on) }}
+    timeout-minutes: 5
+    steps:
+      # Pinned to the no-mistakes v1.106.1 commit. Never use @main: a pull request could change it.
+      - uses: kunchenguid/no-mistakes/.github/actions/require-no-mistakes@5732d1ed88a1572fa6115d6ede5d69bfec097946 # v1.106.1
+        with:
+          exempt-head-branches: ${{ inputs.exempt-head-branches }}
