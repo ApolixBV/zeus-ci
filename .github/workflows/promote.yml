@@ -1,0 +1,85 @@
+name: promote
+
+# Move a repository's stable branch forward to a commit that is on green and whose main suite passed, and tag it.
+# The caller keeps its own promote.yml with a workflow_dispatch trigger whose inputs are commit and version, and
+# passes them here. stable only moves forward, a tag is never moved, the push is atomic and a repeat changes
+# nothing (zeus-ci promote). The destination is the calling repository; there is no input for it.
+
+on:
+  workflow_call:
+    inputs:
+      commit:
+        description: Full commit id on green to promote.
+        type: string
+        required: true
+      version:
+        description: Release version, X.Y.Z.
+        type: string
+        required: true
+      suite-workflow:
+        description: File name of the caller's main suite workflow, such as main-suite.yml.
+        type: string
+        required: true
+      tag-prefix:
+        description: The tag is this prefix followed by the version.
+        type: string
+        default: zeus-v
+      runs-on:
+        description: 'Runner as JSON text: "ubuntu-latest" or ["self-hosted","mac-local"].'
+        type: string
+        default: '"ubuntu-latest"'
+    secrets:
+      GREEN_DEPLOY_KEY:
+        description: Write deploy key of the calling repository, used only to push stable and its tag.
+        required: true
+
+permissions:
+  contents: read
+  actions: read # the promotion reads that the main suite passed on the commit
+
+env:
+  ZEUS_CI_VERSION: '1.0.0'
+
+jobs:
+  promote:
+    runs-on: ${{ fromJSON(inputs.runs-on) }}
+    timeout-minutes: 10
+    steps:
+      # The shared Mac runner serves other jobs: keep HOME and temp files inside this one.
+      - name: Job-local environment
+        run: |
+          {
+            echo "HOME=$RUNNER_TEMP"
+            echo "TMPDIR=$RUNNER_TEMP"
+            echo "PYTHONPYCACHEPREFIX=$RUNNER_TEMP/pycache"
+          } >> "$GITHUB_ENV"
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+      - name: Install zeus-ci
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          wheel="zeus_ci-${ZEUS_CI_VERSION}-py3-none-any.whl"
+          dir="$RUNNER_TEMP/zeus-ci-$ZEUS_CI_VERSION"
+          rm -rf "$dir"
+          mkdir -p "$dir"
+          gh release download "v$ZEUS_CI_VERSION" --repo ApolixBV/zeus-ci --dir "$dir" --pattern "$wheel" --pattern SHA256SUMS
+          (cd "$dir" && grep -F "  $wheel" SHA256SUMS | shasum -a 256 -c -)
+          gh attestation verify "$dir/$wheel" --repo ApolixBV/zeus-ci --signer-workflow ApolixBV/zeus-ci/.github/workflows/release.yml --source-ref "refs/tags/v$ZEUS_CI_VERSION"
+          echo "PYTHONPATH=$dir/$wheel" >> "$GITHUB_ENV"
+          PYTHONPATH="$dir/$wheel" python3 -m zeus_ci --version | grep -Fx "$ZEUS_CI_VERSION"
+      - name: Promote
+        shell: bash
+        env:
+          GREEN_DEPLOY_KEY: ${{ secrets.GREEN_DEPLOY_KEY }}
+          GH_TOKEN: ${{ github.token }}
+          PROMOTE_COMMIT: ${{ inputs.commit }}
+          PROMOTE_VERSION: ${{ inputs.version }}
+          SUITE_WORKFLOW: ${{ inputs.suite-workflow }}
+          TAG_PREFIX: ${{ inputs.tag-prefix }}
+        run: |
+          python3 -m zeus_ci promote --commit "$PROMOTE_COMMIT" --version-number "$PROMOTE_VERSION" \
+            --suite-workflow "$SUITE_WORKFLOW" --tag-prefix "$TAG_PREFIX"

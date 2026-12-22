@@ -1,0 +1,55 @@
+name: probe
+
+# Downloads, verifies and runs the released package with no secret and no write permission. A caller uses it to
+# prove it can reach this repository and its release before any live job switches. Pin the caller to the exact
+# release tag, such as @v1.0.0.
+
+on:
+  workflow_call:
+    inputs:
+      runs-on:
+        description: 'Runner as JSON text: "ubuntu-latest" or ["self-hosted","mac-local"].'
+        type: string
+        default: '"ubuntu-latest"'
+
+permissions:
+  contents: read
+
+env:
+  ZEUS_CI_VERSION: '1.0.0'
+
+jobs:
+  probe:
+    runs-on: ${{ fromJSON(inputs.runs-on) }}
+    timeout-minutes: 5
+    steps:
+      # The shared Mac runner serves other jobs: keep HOME and temp files inside this one.
+      - name: Job-local environment
+        run: |
+          {
+            echo "HOME=$RUNNER_TEMP"
+            echo "TMPDIR=$RUNNER_TEMP"
+            echo "PYTHONPYCACHEPREFIX=$RUNNER_TEMP/pycache"
+          } >> "$GITHUB_ENV"
+      - name: Install zeus-ci
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          wheel="zeus_ci-${ZEUS_CI_VERSION}-py3-none-any.whl"
+          dir="$RUNNER_TEMP/zeus-ci-$ZEUS_CI_VERSION"
+          rm -rf "$dir"
+          mkdir -p "$dir"
+          gh release download "v$ZEUS_CI_VERSION" --repo ApolixBV/zeus-ci --dir "$dir" --pattern "$wheel" --pattern SHA256SUMS
+          (cd "$dir" && grep -F "  $wheel" SHA256SUMS | shasum -a 256 -c -)
+          gh attestation verify "$dir/$wheel" --repo ApolixBV/zeus-ci --signer-workflow ApolixBV/zeus-ci/.github/workflows/release.yml --source-ref "refs/tags/v$ZEUS_CI_VERSION"
+          echo "PYTHONPATH=$dir/$wheel" >> "$GITHUB_ENV"
+          PYTHONPATH="$dir/$wheel" python3 -m zeus_ci --version | grep -Fx "$ZEUS_CI_VERSION"
+      - name: Show what the caller can see
+        shell: bash
+        env:
+          RUNS_ON: ${{ inputs.runs-on }}
+        run: |
+          python3 -m zeus_ci doctor
+          python3 -m zeus_ci runner --value "$RUNS_ON"

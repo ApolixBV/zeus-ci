@@ -1,0 +1,84 @@
+name: feedback
+
+# Decide whether a feedback issue may be triaged: it needs the label, a sender with write access, a body that is
+# safe to read and the caller's own switch turned on. The job holds no secret and writes nothing. The caller's
+# triage job lists this one in needs: and keeps its prompt, model sign-in, write permissions and branch pushes.
+# Call it from a workflow triggered by issues.
+
+on:
+  workflow_call:
+    inputs:
+      enabled:
+        description: The caller's own switch, such as vars.ZEUS_AI_TRIAGE_ENABLED == 'true'.
+        type: boolean
+        required: true
+      branch-prefix:
+        description: Lowercase prefix of the proposal branch, feedback/<prefix>-issue-<number>.
+        type: string
+        required: true
+      label:
+        description: Label that marks a feedback issue.
+        type: string
+        default: feedback
+      runs-on:
+        description: 'Runner as JSON text: "ubuntu-latest" or ["self-hosted","mac-local"].'
+        type: string
+        default: '"ubuntu-latest"'
+    outputs:
+      eligible:
+        description: 'true when the issue may be triaged.'
+        value: ${{ jobs.select.outputs.eligible }}
+      branch:
+        description: Proposal branch for the issue.
+        value: ${{ jobs.select.outputs.branch }}
+      reason:
+        description: Why the issue is or is not eligible.
+        value: ${{ jobs.select.outputs.reason }}
+
+permissions:
+  contents: read
+
+env:
+  ZEUS_CI_VERSION: '1.0.0'
+
+jobs:
+  select:
+    runs-on: ${{ fromJSON(inputs.runs-on) }}
+    timeout-minutes: 5
+    outputs:
+      eligible: ${{ steps.decide.outputs.eligible }}
+      branch: ${{ steps.decide.outputs.branch }}
+      reason: ${{ steps.decide.outputs.reason }}
+    steps:
+      # The shared Mac runner serves other jobs: keep HOME and temp files inside this one.
+      - name: Job-local environment
+        run: |
+          {
+            echo "HOME=$RUNNER_TEMP"
+            echo "TMPDIR=$RUNNER_TEMP"
+            echo "PYTHONPYCACHEPREFIX=$RUNNER_TEMP/pycache"
+          } >> "$GITHUB_ENV"
+      - name: Install zeus-ci
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          wheel="zeus_ci-${ZEUS_CI_VERSION}-py3-none-any.whl"
+          dir="$RUNNER_TEMP/zeus-ci-$ZEUS_CI_VERSION"
+          rm -rf "$dir"
+          mkdir -p "$dir"
+          gh release download "v$ZEUS_CI_VERSION" --repo ApolixBV/zeus-ci --dir "$dir" --pattern "$wheel" --pattern SHA256SUMS
+          (cd "$dir" && grep -F "  $wheel" SHA256SUMS | shasum -a 256 -c -)
+          gh attestation verify "$dir/$wheel" --repo ApolixBV/zeus-ci --signer-workflow ApolixBV/zeus-ci/.github/workflows/release.yml --source-ref "refs/tags/v$ZEUS_CI_VERSION"
+          echo "PYTHONPATH=$dir/$wheel" >> "$GITHUB_ENV"
+          PYTHONPATH="$dir/$wheel" python3 -m zeus_ci --version | grep -Fx "$ZEUS_CI_VERSION"
+      # The issue body stays in the event file; it never reaches a shell or an expression.
+      - name: Decide
+        id: decide
+        shell: bash
+        env:
+          ENABLED: ${{ inputs.enabled }}
+          LABEL: ${{ inputs.label }}
+          PREFIX: ${{ inputs.branch-prefix }}
+        run: python3 -m zeus_ci feedback-select --event-file "$GITHUB_EVENT_PATH" --label "$LABEL" --enabled "$ENABLED" --prefix "$PREFIX"
