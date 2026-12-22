@@ -50,6 +50,9 @@ class StructureTests(unittest.TestCase):
                    for job_name, job in load(name)['jobs'].items() for step in job['steps']
                    if 'secrets.' in json.dumps(step)]
         self.assertEqual(holders, [('main', 'settle', 'Settle the result'), ('promote', 'promote', 'Promote')])
+        named = {secret for path in glob.glob(str(WORKFLOWS / '*.yml'))
+                 for secret in re.findall(r'secrets\.(\w+)', Path(path).read_text())}
+        self.assertEqual(named, {'GREEN_DEPLOY_KEY'})
         for name, job_name, step_name in holders:
             step = next(s for s in steps(name, job_name) if s.get('name') == step_name)
             self.assertEqual(step['env']['GREEN_DEPLOY_KEY'], '${{ secrets.GREEN_DEPLOY_KEY }}')

@@ -30,7 +30,8 @@ out = None
 if a[:2] == ['label', 'create']:
     state['labels'].append(a[2])
 elif a[:2] == ['issue', 'list']:
-    open_ = [i for i in state['issues'] if i['state'] == 'open' and opt('--label') in i['labels']]
+    wanted = opt('--state')
+    open_ = [i for i in state['issues'] if wanted in ('all', i['state']) and opt('--label') in i['labels']]
     out = json.dumps([{'number': i['number']} for i in open_][:1])
 elif a[:2] == ['issue', 'view']:
     found = issue(a[2])
