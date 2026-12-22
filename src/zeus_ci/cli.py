@@ -19,9 +19,10 @@ def write_output(**values):
 def enter_repo(path):
     """Work inside the caller's checkout without letting it shadow the package or the standard library.
 
-    The workflows start Python from an empty folder, so the verified wheel on PYTHONPATH is what imports. The
-    entry for the start folder is dropped before the move, because an empty entry would follow the working
-    directory into the checkout for every import after it.
+    The workflows start Python from an empty folder. Under `python3 -m` the start folder is on sys.path by its
+    absolute path, which stays and is harmless only because that folder is empty; the verified wheel on PYTHONPATH
+    is what imports. Only an empty-string entry (as under `-c`) is dropped, because it would follow the working
+    directory into the checkout for every import after the move.
     """
     sys.path[:] = [entry for entry in sys.path if entry != '']
     os.chdir(path)

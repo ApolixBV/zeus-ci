@@ -107,6 +107,20 @@ class StructureTests(unittest.TestCase):
                 self.assertEqual(bootstrap(name), reference, name)
 
 
+class GateTests(unittest.TestCase):
+    """Intent: ZEUS-534: "reuse the pinned no-mistakes action without checking out PR code in the attestation job"."""
+
+    PINNED = 'kunchenguid/no-mistakes/.github/actions/require-no-mistakes@5732d1ed88a1572fa6115d6ede5d69bfec097946'
+
+    def test_the_gate_runs_only_the_pinned_action_and_checks_nothing_out(self):
+        gate = load('gate')
+        self.assertEqual(list(gate['jobs']), ['check'])
+        uses = [step['uses'].split(' ')[0] for step in gate['jobs']['check']['steps']]
+        self.assertEqual(uses, [self.PINNED])
+        self.assertNotIn('run', gate['jobs']['check']['steps'][0])
+        self.assertEqual(gate['permissions'], {'contents': 'read', 'pull-requests': 'read'})
+
+
 class CallerFilesTests(unittest.TestCase):
     """Intent: a caller's checkout must never stand in for the verified wheel or the standard library."""
 
