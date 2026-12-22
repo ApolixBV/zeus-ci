@@ -35,6 +35,10 @@ on:
         description: The branch that moves to a commit whose suite passed.
         type: string
         default: green
+      settle-runs-on:
+        description: 'Runner of the settle job, which holds the deploy key; empty uses runs-on.'
+        type: string
+        default: ''
       timeout-minutes:
         description: Time limit of the suite job.
         type: number
@@ -101,7 +105,7 @@ jobs:
     needs: suite
     # always() so a failed or cancelled suite is still settled; zeus-ci acts only on success and failure.
     if: always() && github.ref == format('refs/heads/{0}', inputs.main-branch)
-    runs-on: ${{ fromJSON(inputs.runs-on) }}
+    runs-on: ${{ fromJSON(inputs.settle-runs-on || inputs.runs-on) }}
     timeout-minutes: 10
     permissions:
       contents: read
@@ -133,7 +137,7 @@ jobs:
           (cd "$dir" && grep -F "  $wheel" SHA256SUMS | shasum -a 256 -c -)
           gh attestation verify "$dir/$wheel" --repo ApolixBV/zeus-ci --signer-workflow ApolixBV/zeus-ci/.github/workflows/release.yml --source-ref "refs/tags/v$ZEUS_CI_VERSION"
           echo "PYTHONPATH=$dir/$wheel" >> "$GITHUB_ENV"
-          PYTHONPATH="$dir/$wheel" python3 -m zeus_ci --version | grep -Fx "$ZEUS_CI_VERSION"
+          (cd "$dir" && PYTHONPATH="$dir/$wheel" python3 -m zeus_ci --version) | grep -Fx "$ZEUS_CI_VERSION"
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         if: needs.suite.result == 'failure'
         continue-on-error: true
@@ -150,5 +154,10 @@ jobs:
           GREEN_BRANCH: ${{ inputs.green-branch }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
-          python3 -m zeus_ci settle --result "$SUITE_RESULT" --sha "$GITHUB_SHA" --run-url "$RUN_URL" \
-            --log "$RUNNER_TEMP/suite.log" --green "$GREEN_BRANCH"
+          # An empty folder first on sys.path: a file in the caller's checkout cannot stand in for the package.
+          run_dir="$RUNNER_TEMP/zeus-ci-run"
+          rm -rf "$run_dir"
+          mkdir -p "$run_dir"
+          cd "$run_dir"
+          python3 -m zeus_ci --repo "$GITHUB_WORKSPACE" settle --result "$SUITE_RESULT" --sha "$GITHUB_SHA" \
+            --run-url "$RUN_URL" --log "$RUNNER_TEMP/suite.log" --green "$GREEN_BRANCH"

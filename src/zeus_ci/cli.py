@@ -16,9 +16,21 @@ def write_output(**values):
                 handle.write(f'{key}={value}\n')
 
 
+def enter_repo(path):
+    """Work inside the caller's checkout without letting it shadow the package or the standard library.
+
+    The workflows start Python from an empty folder, so the verified wheel on PYTHONPATH is what imports. The
+    entry for the start folder is dropped before the move, because an empty entry would follow the working
+    directory into the checkout for every import after it.
+    """
+    sys.path[:] = [entry for entry in sys.path if entry != '']
+    os.chdir(path)
+
+
 def build_parser():
     parser = argparse.ArgumentParser(prog='zeus_ci')
     parser.add_argument('--version', action='version', version=__version__)
+    parser.add_argument('--repo', help='The caller checkout to work in; default is the current folder.')
     sub = parser.add_subparsers(dest='command', required=True)
 
     step = sub.add_parser('settle', help='act on a main suite result')
@@ -55,6 +67,8 @@ def build_parser():
 
 def main(argv=None):
     args = build_parser().parse_args(argv)
+    if args.repo:
+        enter_repo(args.repo)
     if args.command == 'settle':
         for line in main_ci.settle(args.result, args.sha, args.run_url, args.log, args.green, args.remote):
             print(line)

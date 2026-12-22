@@ -13,6 +13,7 @@ from zeus_ci.gitops import run
 RED_LABEL = 'main-red'
 STALE_HOURS = 24
 MAX_LISTED = 40
+MAX_REASON = 600
 RESULTS = ('success', 'failure', 'cancelled', 'skipped')
 # Each issue body and comment names the commit it reports, so a later pass can tell a stale one from a recovery.
 MARKER = re.compile(r'<!-- zeus-ci:main-red sha=([0-9a-f]{40}) -->')
@@ -86,13 +87,11 @@ def failure_body(sha, run_url, tests, hours):
     return '\n'.join(lines)
 
 
-def report_failure(sha, run_url, log='', green='green', remote='origin', now=None):
-    """Open the one main-red issue, or add this failure to the open one."""
-    gitops.require_full_sha(sha, 'Tested commit')
+def post_red(body):
+    """Open the one main-red issue with this body, or add it to the open one."""
     run(['gh', 'label', 'create', RED_LABEL, '--color', 'B60205', '--force',
          '--description', 'The main suite is failing; green has not moved'])
     number = open_red_issue()
-    body = failure_body(sha, run_url, failing_tests(log), hours_ahead_of_green(sha, remote, green, now))
     if number is None:
         run(['gh', 'issue', 'create', '--title', 'main suite is failing', '--label', RED_LABEL, '--body', body])
         return 'opened main-red issue'
@@ -100,20 +99,34 @@ def report_failure(sha, run_url, log='', green='green', remote='origin', now=Non
     return f'updated main-red issue #{number}'
 
 
+def report_failure(sha, run_url, log='', green='green', remote='origin', now=None):
+    """Open the one main-red issue, or add this failure to the open one."""
+    gitops.require_full_sha(sha, 'Tested commit')
+    return post_red(failure_body(sha, run_url, failing_tests(log), hours_ahead_of_green(sha, remote, green, now)))
+
+
+def report_green_failure(sha, run_url, green, reason):
+    """The suite passed but green could not move: say so on the main-red issue, which stays open until a later pass."""
+    detail = ' '.join(str(reason).split())[:MAX_REASON]
+    body = '\n'.join([f'The main suite passed at {sha}, but the {green} branch could not be moved: {detail}', '',
+                      f'Run: {run_url}', '', f'<!-- zeus-ci:main-red sha={sha} -->'])
+    return post_red(body)
+
+
 def report_pass(sha, run_url):
     """Close the main-red issue, unless it records a failure that this commit does not contain.
 
-    A stale pass (an older commit that finished late) must not clear a failure on newer work.
+    A stale pass (an older commit that finished late) must not clear a failure on newer work, whatever order
+    the failures were posted in, so the pass has to contain every commit the issue names.
     """
     number = open_red_issue()
     if number is None:
         return 'no main-red issue open'
-    failures = recorded_failures(number)
-    if failures:
-        newest = failures[-1]
-        known = run(['git', 'cat-file', '-e', f'{newest}^{{commit}}'], check=False).returncode == 0
-        if not known or not (newest == sha or gitops.is_ancestor(newest, sha)):
-            return f'main-red issue #{number} stays open: it records a failure at {newest[:12]} that {sha[:12]} does not contain'
+    for failed in recorded_failures(number):
+        known = run(['git', 'cat-file', '-e', f'{failed}^{{commit}}'], check=False).returncode == 0
+        if not known or not (failed == sha or gitops.is_ancestor(failed, sha)):
+            return (f'main-red issue #{number} stays open: it records a failure at {failed[:12]} '
+                    f'that {sha[:12]} does not contain')
     run(['gh', 'issue', 'close', str(number), '--comment', f'The main suite passed at {sha}.\n\nRun: {run_url}'])
     return f'closed main-red issue #{number}'
 
@@ -139,7 +152,12 @@ def settle(result, sha, run_url, log_path=None, green='green', remote=None, repo
             except OSError:
                 log = ''
         return [report_failure(sha, run_url, log, green, report_remote, now)]
-    private_key = gitops.require_deploy_key()
-    with gitops.deploy_key(private_key):
-        moved = advance_green(sha, remote or gitops.caller_remote(), green)
+    try:
+        with gitops.deploy_key(gitops.require_deploy_key()):
+            moved = advance_green(sha, remote or gitops.caller_remote(), green)
+    except SystemExit as refusal:
+        # The run still fails, but a green that cannot move is also on the main-red issue, as the per-repository
+        # workflows reported it before.
+        report_green_failure(sha, run_url, green, refusal)
+        raise
     return [moved, report_pass(sha, run_url)]

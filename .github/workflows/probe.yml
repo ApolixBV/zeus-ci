@@ -45,11 +45,16 @@ jobs:
           (cd "$dir" && grep -F "  $wheel" SHA256SUMS | shasum -a 256 -c -)
           gh attestation verify "$dir/$wheel" --repo ApolixBV/zeus-ci --signer-workflow ApolixBV/zeus-ci/.github/workflows/release.yml --source-ref "refs/tags/v$ZEUS_CI_VERSION"
           echo "PYTHONPATH=$dir/$wheel" >> "$GITHUB_ENV"
-          PYTHONPATH="$dir/$wheel" python3 -m zeus_ci --version | grep -Fx "$ZEUS_CI_VERSION"
+          (cd "$dir" && PYTHONPATH="$dir/$wheel" python3 -m zeus_ci --version) | grep -Fx "$ZEUS_CI_VERSION"
       - name: Show what the caller can see
         shell: bash
         env:
           RUNS_ON: ${{ inputs.runs-on }}
         run: |
+          # An empty folder first on sys.path: a file in the caller's checkout cannot stand in for the package.
+          run_dir="$RUNNER_TEMP/zeus-ci-run"
+          rm -rf "$run_dir"
+          mkdir -p "$run_dir"
+          cd "$run_dir"
           python3 -m zeus_ci doctor
           python3 -m zeus_ci runner --value "$RUNS_ON"

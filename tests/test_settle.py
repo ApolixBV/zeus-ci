@@ -66,6 +66,39 @@ class SettleTests(Repos):
         self.assertEqual([i['state'] for i in self.issues()], ['open'])
         self.assertEqual(self.remote_ref('refs/heads/green'), third)
 
+    def test_a_stale_pass_stays_out_whatever_order_the_failures_were_posted_in(self):
+        # A re-run of an older failing commit posts after the newer failure; the pass that contains only that
+        # older commit must still not clear the newer one.
+        first, second, third = self.commits
+        self.settle('failure', third)
+        self.settle('failure', second)
+        out = self.settle('success', second)
+        self.assertIn(f'failure at {third[:12]}', out[1])
+        self.assertEqual([i['state'] for i in self.issues()], ['open'])
+
+    def test_a_green_that_cannot_move_is_reported_on_the_main_red_issue_and_fails_the_step(self):
+        first, second, third = self.commits
+        hook = self.remote / 'hooks' / 'pre-receive'
+        hook.write_text('#!/bin/sh\necho "error: GH006: Protected branch update failed" >&2\nexit 1\n')
+        hook.chmod(0o755)
+        with self.assertRaises(SystemExit):
+            self.settle('success', third)
+        issues = self.issues()
+        self.assertEqual([i['state'] for i in issues], ['open'])
+        self.assertIn(f'passed at {third}, but the green branch could not be moved', issues[0]['body'])
+        self.assertIn('GH006: Protected branch update failed', issues[0]['body'])
+        self.assertNotIn('suite failed', issues[0]['body'])
+        # A later pass that does move green closes it.
+        hook.unlink()
+        self.assertEqual(self.settle('success', third)[1], 'closed main-red issue #1')
+
+    def test_a_missing_deploy_key_is_reported_the_same_way(self):
+        import os
+        os.environ['GREEN_DEPLOY_KEY'] = ''
+        with self.assertRaisesRegex(SystemExit, 'GREEN_DEPLOY_KEY'):
+            self.settle('success', self.commits[2])
+        self.assertIn('GREEN_DEPLOY_KEY', self.issues()[0]['body'])
+
     def test_a_pass_on_a_commit_that_contains_the_failure_closes_it(self):
         first, second, third = self.commits
         self.settle('failure', second)

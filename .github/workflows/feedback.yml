@@ -72,7 +72,7 @@ jobs:
           (cd "$dir" && grep -F "  $wheel" SHA256SUMS | shasum -a 256 -c -)
           gh attestation verify "$dir/$wheel" --repo ApolixBV/zeus-ci --signer-workflow ApolixBV/zeus-ci/.github/workflows/release.yml --source-ref "refs/tags/v$ZEUS_CI_VERSION"
           echo "PYTHONPATH=$dir/$wheel" >> "$GITHUB_ENV"
-          PYTHONPATH="$dir/$wheel" python3 -m zeus_ci --version | grep -Fx "$ZEUS_CI_VERSION"
+          (cd "$dir" && PYTHONPATH="$dir/$wheel" python3 -m zeus_ci --version) | grep -Fx "$ZEUS_CI_VERSION"
       # The issue body stays in the event file; it never reaches a shell or an expression.
       - name: Decide
         id: decide
@@ -81,4 +81,10 @@ jobs:
           ENABLED: ${{ inputs.enabled }}
           LABEL: ${{ inputs.label }}
           PREFIX: ${{ inputs.branch-prefix }}
-        run: python3 -m zeus_ci feedback-select --event-file "$GITHUB_EVENT_PATH" --label "$LABEL" --enabled "$ENABLED" --prefix "$PREFIX"
+        run: |
+          # An empty folder first on sys.path: a file in the caller's checkout cannot stand in for the package.
+          run_dir="$RUNNER_TEMP/zeus-ci-run"
+          rm -rf "$run_dir"
+          mkdir -p "$run_dir"
+          cd "$run_dir"
+          python3 -m zeus_ci feedback-select --event-file "$GITHUB_EVENT_PATH" --label "$LABEL" --enabled "$ENABLED" --prefix "$PREFIX"

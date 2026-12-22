@@ -7,7 +7,6 @@ name = "zeus-ci"
 dynamic = ["version"]
 description = "Shared CI decisions for the Zeus repositories: green, main-red, promote, runner and feedback mechanics."
 readme = "README.md"
-license = { text = "UNLICENSED" }
 requires-python = ">=3.9"
 dependencies = []
 

@@ -104,6 +104,56 @@ class StructureTests(unittest.TestCase):
                 self.assertEqual(bootstrap(name), reference, name)
 
 
+class CallerFilesTests(unittest.TestCase):
+    """Intent: a caller's checkout must never stand in for the verified wheel or the standard library."""
+
+    def test_every_zeus_ci_call_starts_from_an_empty_folder_after_the_install_step(self):
+        calls = 0
+        for name in ENTRY_POINTS:
+            for job in load(name)['jobs'].values():
+                for step in job['steps']:
+                    script = step.get('run', '')
+                    if step.get('name') == 'Install zeus-ci' or 'python3 -m zeus_ci' not in script:
+                        continue
+                    calls += 1
+                    self.assertRegex(script, r'(?s)rm -rf "\$run_dir"\s+mkdir -p "\$run_dir"\s+cd "\$run_dir"\s+'
+                                             r'(?:python3 -m zeus_ci)', f'{name}: {step.get("name")}')
+        self.assertEqual(calls, 4)
+
+    def test_the_install_step_checks_the_version_from_the_wheel_folder(self):
+        self.assertIn('(cd "$dir" && PYTHONPATH="$dir/$wheel" python3 -m zeus_ci --version)', bootstrap('probe')['run'])
+
+    def test_settle_and_promote_are_pointed_at_the_checkout_by_option(self):
+        self.assertIn('--repo "$GITHUB_WORKSPACE" settle', steps('main', 'settle')[-1]['run'])
+        self.assertIn('--repo "$GITHUB_WORKSPACE" promote', steps('promote', 'promote')[-1]['run'])
+
+    def test_entering_the_checkout_drops_the_start_folder_from_the_import_path(self):
+        with tempfile.TemporaryDirectory() as checkout:
+            Path(checkout, 'late_import.py').write_text('raise SystemExit("caller file imported")')
+            code = ('import sys, os\nsys.path.insert(0, "")\nfrom zeus_ci import cli\n'
+                    f'cli.enter_repo({checkout!r})\n'
+                    'try:\n    import late_import\nexcept ImportError:\n    print("not importable")\n')
+            done = subprocess.run([sys.executable, '-c', code], capture_output=True, text=True,
+                                  env=dict(os.environ, PYTHONPATH=str(ROOT / 'src')), cwd=checkout)
+        self.assertEqual(done.stdout.strip(), 'not importable', done.stderr)
+
+
+class RunnerAndBranchInputTests(unittest.TestCase):
+    def test_the_settle_job_has_its_own_runner_that_falls_back_to_the_suite_runner(self):
+        main = load('main')
+        self.assertEqual(main['jobs']['settle']['runs-on'], '${{ fromJSON(inputs.settle-runs-on || inputs.runs-on) }}')
+        self.assertEqual(main['jobs']['suite']['runs-on'], '${{ fromJSON(inputs.runs-on) }}')
+        self.assertEqual(main[True]['workflow_call']['inputs']['settle-runs-on']['default'], '')
+
+    def test_promote_exposes_every_branch_the_command_takes(self):
+        inputs = load('promote')[True]['workflow_call']['inputs']
+        self.assertEqual({k: inputs[k]['default'] for k in ('stable-branch', 'green-branch', 'main-branch')},
+                         {'stable-branch': 'stable', 'green-branch': 'green', 'main-branch': 'main'})
+        script = steps('promote', 'promote')[-1]['run']
+        for flag, name in (('--stable', 'STABLE_BRANCH'), ('--green', 'GREEN_BRANCH'), ('--main', 'MAIN_BRANCH')):
+            self.assertIn(f'{flag} "${name}"', script)
+
+
 class BootstrapTests(unittest.TestCase):
     """The install step, as written in the workflow, against a stand-in gh serving a release."""
 

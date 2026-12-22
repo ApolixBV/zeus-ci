@@ -24,6 +24,18 @@ on:
         description: The tag is this prefix followed by the version.
         type: string
         default: zeus-v
+      stable-branch:
+        description: The branch that moves forward to the promoted commit.
+        type: string
+        default: stable
+      green-branch:
+        description: The branch the promoted commit must be on.
+        type: string
+        default: green
+      main-branch:
+        description: The branch whose push suite must have passed on the commit.
+        type: string
+        default: main
       runs-on:
         description: 'Runner as JSON text: "ubuntu-latest" or ["self-hosted","mac-local"].'
         type: string
@@ -70,7 +82,7 @@ jobs:
           (cd "$dir" && grep -F "  $wheel" SHA256SUMS | shasum -a 256 -c -)
           gh attestation verify "$dir/$wheel" --repo ApolixBV/zeus-ci --signer-workflow ApolixBV/zeus-ci/.github/workflows/release.yml --source-ref "refs/tags/v$ZEUS_CI_VERSION"
           echo "PYTHONPATH=$dir/$wheel" >> "$GITHUB_ENV"
-          PYTHONPATH="$dir/$wheel" python3 -m zeus_ci --version | grep -Fx "$ZEUS_CI_VERSION"
+          (cd "$dir" && PYTHONPATH="$dir/$wheel" python3 -m zeus_ci --version) | grep -Fx "$ZEUS_CI_VERSION"
       - name: Promote
         shell: bash
         env:
@@ -80,6 +92,15 @@ jobs:
           PROMOTE_VERSION: ${{ inputs.version }}
           SUITE_WORKFLOW: ${{ inputs.suite-workflow }}
           TAG_PREFIX: ${{ inputs.tag-prefix }}
+          STABLE_BRANCH: ${{ inputs.stable-branch }}
+          GREEN_BRANCH: ${{ inputs.green-branch }}
+          MAIN_BRANCH: ${{ inputs.main-branch }}
         run: |
-          python3 -m zeus_ci promote --commit "$PROMOTE_COMMIT" --version-number "$PROMOTE_VERSION" \
-            --suite-workflow "$SUITE_WORKFLOW" --tag-prefix "$TAG_PREFIX"
+          # An empty folder first on sys.path: a file in the caller's checkout cannot stand in for the package.
+          run_dir="$RUNNER_TEMP/zeus-ci-run"
+          rm -rf "$run_dir"
+          mkdir -p "$run_dir"
+          cd "$run_dir"
+          python3 -m zeus_ci --repo "$GITHUB_WORKSPACE" promote --commit "$PROMOTE_COMMIT" \
+            --version-number "$PROMOTE_VERSION" --suite-workflow "$SUITE_WORKFLOW" --tag-prefix "$TAG_PREFIX" \
+            --stable "$STABLE_BRANCH" --green "$GREEN_BRANCH" --main "$MAIN_BRANCH"
